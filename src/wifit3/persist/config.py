@@ -64,7 +64,7 @@ class Config:
     nicknames: dict[str, str] | None = None     # None: no [nicknames] table yet, .meta nicknames not moved
     hide_silenced: bool = False
     wps_auto_pbc: bool = True
-    enable_dfs_channels: bool = False
+    enable_dfs_channels: bool = True
     auto_crack: ToolName | None = ToolName.CPU_CRACK
     cpu_crack: CpuCrackSettings = CpuCrackSettings()
     hashcat: HashcatSettings = HashcatSettings()

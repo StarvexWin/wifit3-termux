@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from wifit3.ui.app import WifiteApp
 
 
-STALE_DURATION_S = 10.0  # Seconds without a beacon before an AP row is dimmed.
+STALE_DURATION_S = 20.0  # Seconds without a beacon before an AP row is dimmed.
 EVICT_DURATION_S = 30.0  # Seconds without a beacon before an AP is dropped from the table.
 
 

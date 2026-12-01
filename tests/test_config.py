@@ -139,12 +139,12 @@ def test_hide_silenced_save_load_roundtrip(config_path):
 
 
 def test_enable_dfs_channels_save_load_roundtrip(config_path):
-    assert Config.enable_dfs_channels is False
-    Config.enable_dfs_channels = True
-    Config.save()
-    Config.enable_dfs_channels = False
-    Config.load()
     assert Config.enable_dfs_channels is True
+    Config.enable_dfs_channels = False
+    Config.save()
+    Config.enable_dfs_channels = True
+    Config.load()
+    assert Config.enable_dfs_channels is False
 
 
 def test_save_probed_ssids_save_load_roundtrip(config_path):

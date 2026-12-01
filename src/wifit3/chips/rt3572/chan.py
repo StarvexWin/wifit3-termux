@@ -199,7 +199,7 @@ _RF_VALS_3X = {
 # DFS channels are split out so callers (driver.SUPPORTED_CHANNELS) can
 # pick whether to advertise them. wifit3 currently ships non-DFS only;
 # the silicon will happily tune the DFS list if asked (it's RX-only).
-CHANNELS_5G_NON_DFS = (36, 40, 44, 48, 149, 153, 157, 161, 165)
+CHANNELS_5G_NON_DFS = (32, 36, 40, 44, 48, 68, 96, 149, 153, 157, 161, 165, 169, 173, 177)
 CHANNELS_5G_DFS = (
     52, 56, 60, 64,
     100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140,

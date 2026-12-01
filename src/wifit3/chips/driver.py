@@ -34,8 +34,8 @@ class Driver(ABC):
     CHANNELS_2G: ClassVar[List[int]] = list(range(1, 15))
     """2.4 GHz channels 1-14."""
 
-    CHANNELS_5G: ClassVar[List[int]] = [36, 40, 44, 48, 149, 153, 157, 161, 165]
-    """5 GHz non-DFS channels (UNII-1 + UNII-3)."""
+    CHANNELS_5G: ClassVar[List[int]] = [32, 36, 40, 44, 48, 68, 96, 149, 153, 157, 161, 165, 169, 173, 177]
+    """5 GHz non-DFS channels (UNII-1 + UNII-3 plus extended UNII channels 32/68/96/169/173/177)."""
 
     CHANNELS_DFS: ClassVar[List[int]] = [52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136,
                                          140, 144]
