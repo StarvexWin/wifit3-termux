@@ -26,7 +26,7 @@ from wifit3.ui.encryption_format import psk_capture_supported
 from wifit3.persist.ap_state import ApState, PasswordStatus
 from wifit3.persist.config import Config
 from ..campaigns.pin import WpsCampaign
-from ..campaigns.deauth import DeauthCampaign
+from ..campaigns.deauth import DeauthCampaign, DeauthFloodCampaign, SelectedClientDeauthCampaign
 from ..campaigns.eviltwin import EvilTwinCampaign
 from ..campaigns.decloak import DecloakCampaign, KnownDecloakCampaign
 
@@ -35,8 +35,9 @@ if TYPE_CHECKING:
     from wifit3.persist.vault import Vault
 
 # Attack-button campaigns in button-row order.
-BUTTON_CAMPAIGNS = [WepCampaign, DeauthCampaign, PmkidHarvestAttack, WpsCampaign,
-                    EvilTwinCampaign, DecloakCampaign, KnownDecloakCampaign]
+BUTTON_CAMPAIGNS = [WepCampaign, DeauthCampaign, DeauthFloodCampaign, SelectedClientDeauthCampaign,
+                    PmkidHarvestAttack, WpsCampaign, EvilTwinCampaign, DecloakCampaign,
+                    KnownDecloakCampaign]
 
 
 CAMPAIGN_BY_KEY = {cls.key: cls for cls in BUTTON_CAMPAIGNS}
@@ -66,6 +67,13 @@ def campaign_blocked(cls, ap, array: Optional[WlanArray]) -> Optional[str]:
     if not device_on_channel(array, ap.channel):
         return f"No device on channel {ap.channel}"
     return cls.ineligible_reason(ap)
+
+
+def selected_deauth_blocked(ap, picked: list[str],
+                            array: Optional[WlanArray]) -> Optional[str]:
+    """The picked-client deauth's block reason: campaign_blocked plus nothing picked in CLIENTS."""
+    return campaign_blocked(SelectedClientDeauthCampaign, ap, array) or (
+        None if picked else "No client selected")
 
 
 def other_long_running_tx(exclude: str = "") -> bool:

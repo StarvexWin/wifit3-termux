@@ -16,10 +16,21 @@ def _widget_id(mac: str) -> str:
     return "cl-" + mac.replace(":", "")
 
 
+_PICK_OFF = "☐"
+_PICK_ON = "☑"
+
+
 class ClientWidget(Horizontal):
     """A Client of the currently-focused target."""
 
     class DeauthRequested(Message):
+        def __init__(self, mac: str) -> None:
+            super().__init__()
+            self.mac = mac
+
+    class SelectionToggled(Message):
+        """The row's pick box was clicked: the picked-client deauth runs on it."""
+
         def __init__(self, mac: str) -> None:
             super().__init__()
             self.mac = mac
@@ -31,12 +42,13 @@ class ClientWidget(Horizontal):
             self.fingerprint = fingerprint
             self.offset = offset
 
-    def __init__(self, client, **kwargs) -> None:
+    def __init__(self, client, selected: bool = False, **kwargs) -> None:
         super().__init__(id=_widget_id(client.mac), classes="client-row", **kwargs)
         self._mac = client.mac
         self._fp = client.fingerprint
         self._power = client.signal
         self._packets = client.packets
+        self._selected = selected
 
     def compose(self) -> ComposeResult:
         self._fp_label = Label(self._fp.emoji if self._fp else "", classes="cl-fp")
@@ -47,12 +59,28 @@ class ClientWidget(Horizontal):
             self._fp_label.tooltip = self._fp.label
             self._fp_label.add_class("fp-known")
             self._mac_label.add_class("fp-known")
+        self._pick = Button(_PICK_ON if self._selected else _PICK_OFF, classes="cl-pick",
+                            tooltip="Pick for picked-client deauth")
+        if self._selected:
+            self._pick.add_class("picked")
         self._deauth = Button("✕", classes="cl-deauth", tooltip="Deauthenticate Client")
+        yield self._pick
         yield self._fp_label
         yield self._mac_label
         yield self._pwr_label
         yield self._pkts_label
         yield self._deauth
+
+    def set_selected(self, selected: bool) -> None:
+        """Repaint the pick box for a selection change (a blind repaint wipes text selection)."""
+        if selected == self._selected:
+            return
+        self._selected = selected
+        self._pick.label = _PICK_ON if selected else _PICK_OFF
+        if selected:
+            self._pick.add_class("picked")
+        else:
+            self._pick.remove_class("picked")
 
     def update_stats(self, power: int, packets: int) -> None:
         """Repaint power/packets in place, only on a real change (a blind ``Label.update`` at 10 Hz
@@ -66,7 +94,10 @@ class ClientWidget(Horizontal):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        self.post_message(self.DeauthRequested(self._mac))
+        if event.button is self._pick:
+            self.post_message(self.SelectionToggled(self._mac))
+        else:
+            self.post_message(self.DeauthRequested(self._mac))
 
     def on_click(self, event: events.Click) -> None:
         if self._fp is not None and event.widget in (self._fp_label, self._mac_label):
@@ -142,6 +173,7 @@ class ClientsList(Vertical):
         super().__init__(**kwargs)
         self._clients = clients
         self._rows: dict[str, ClientWidget] = {}
+        self._picked: set[str] = set()
         self._deauth_enabled: bool | None = None
         self._last_snapshot: tuple | None = None
 
@@ -151,12 +183,37 @@ class ClientsList(Vertical):
                      tooltip="Deauthenticate all clients (Broadcast)")
         rows = []
         for c in self._clients:
-            widget = ClientWidget(c)
+            widget = ClientWidget(c, selected=c.mac in self._picked)
             self._rows[c.mac] = widget
             rows.append(widget)
         yield VerticalScroll(*rows, id="client-rows")
 
     def on_mount(self) -> None:
+        self._update_title()
+
+    def picked_macs(self) -> list[str]:
+        """The picked client MACs, in row order."""
+        return [mac for mac in self._rows if mac in self._picked]
+
+    def clear_picked(self) -> None:
+        """Drop the picks for a target change: rows belong to the AP that was focused before."""
+        if not self._picked:
+            return
+        self._picked.clear()
+        for row in self._rows.values():
+            row.set_selected(False)
+        self._update_title()
+
+    def on_client_widget_selection_toggled(self, event: ClientWidget.SelectionToggled) -> None:
+        """A row's pick box flipped; the running picked-client campaign reads this live."""
+        mac = event.mac
+        if mac in self._picked:
+            self._picked.remove(mac)
+        else:
+            self._picked.add(mac)
+        row = self._rows.get(mac)
+        if row is not None:
+            row.set_selected(mac in self._picked)
         self._update_title()
 
     def _rows_host(self) -> VerticalScroll:
@@ -179,7 +236,7 @@ class ClientsList(Vertical):
             if row is None:
                 if self.query(f"#{_widget_id(c.mac)}"):
                     continue
-                widget = ClientWidget(c)
+                widget = ClientWidget(c, selected=c.mac in self._picked)
                 self._rows[c.mac] = widget
                 self._rows_host().mount(widget)
             else:
@@ -189,18 +246,25 @@ class ClientsList(Vertical):
     def _remove_row(self, mac: str) -> None:
         row = self._rows.pop(mac, None)
         if row is not None:
+            self._picked.discard(mac)
             row.remove()
 
     def set_deauth_enabled(self, enabled: bool) -> None:
-        """Enable/disable every deauth control (✕)."""
+        """Enable/disable the send controls: the broadcast button and each row's ✕. The pick box
+        stays clickable because marking a row sends nothing: a pick made while the radio is busy
+        is still a pick."""
         if enabled == self._deauth_enabled:
             return
         self._deauth_enabled = enabled
         disabled = not enabled
-        for btn in self.query(Button):
-            btn.disabled = disabled
+        for button in self.query("Button.bcast-btn"):
+            button.disabled = disabled
+        for row in self._rows.values():
+            row._deauth.disabled = disabled
 
     def _update_title(self) -> None:
         title = f"CLIENTS ({len(self._rows)})"
+        if self._picked:
+            title += f" · {len(self._picked)} picked"
         if self.border_title != title:
             self.border_title = title

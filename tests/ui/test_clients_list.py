@@ -6,7 +6,8 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.widgets import Label
 
-from wifit3.ui.screens.focus_v2.clients_list import ClientsList, ClientWidget, FingerprintModal
+from wifit3.ui.screens.focus_v2.clients_list import (ClientsList, ClientWidget, FingerprintModal,
+                                                     _PICK_OFF, _PICK_ON)
 from wifit3.id import Fingerprint
 
 _MAC = "18:7f:88:aa:bb:cc"
@@ -17,9 +18,9 @@ def _client(mac=_MAC, power=-50, packets=3, fingerprint=None):
     return SimpleNamespace(mac=mac, signal=power, packets=packets, fingerprint=fingerprint)
 
 
-def _composed(client) -> ClientWidget:
+def _composed(client, selected: bool = False) -> ClientWidget:
     """A ClientWidget with compose run so its label refs exist (no mount needed)."""
-    w = ClientWidget(client)
+    w = ClientWidget(client, selected=selected)
     list(w.compose())
     return w
 
@@ -61,10 +62,26 @@ def test_deauth_button_posts_deauth_requested_with_mac():
     w = _composed(_client(fingerprint=_RING))
     w.post_message = Mock()
     event = Mock()
+    event.button = w._deauth
     w.on_button_pressed(event)
     event.stop.assert_called_once()
     msg = w.post_message.call_args.args[0]
     assert isinstance(msg, ClientWidget.DeauthRequested) and msg.mac == _MAC
+
+
+def test_a_pre_picked_row_renders_the_box_checked():
+    w = _composed(_client(), selected=True)
+    assert str(w._pick.label) == _PICK_ON and w._pick.has_class("picked")
+    w.set_selected(True)          # already picked: no rewrite
+    assert str(w._pick.label) == _PICK_ON
+
+
+def test_set_selected_flips_glyph_and_class():
+    w = _composed(_client())
+    w.set_selected(True)
+    assert str(w._pick.label) == _PICK_ON and w._pick.has_class("picked")
+    w.set_selected(False)
+    assert str(w._pick.label) == _PICK_OFF and not w._pick.has_class("picked")
 
 
 def test_clicking_fingerprinted_badge_posts_fingerprint_clicked():
@@ -130,6 +147,62 @@ async def test_sync_skips_an_unchanged_client_snapshot():
         clients.sync([client])
 
         clients._update_title.assert_not_called()
+
+
+# ----- picks: the picked-client deauth reads the selection live ---------------
+
+@pytest.mark.asyncio
+async def test_picking_a_row_tracks_the_selection_and_the_title():
+    a_mac, b_mac = "aa:aa:aa:00:00:01", "bb:bb:bb:00:00:02"
+    app = _DemoApp([_client(a_mac), _client(b_mac)])
+    async with app.run_test() as pilot:
+        clients = app.query_one("#clients", ClientsList)
+        clients.on_client_widget_selection_toggled(ClientWidget.SelectionToggled(b_mac))
+        assert clients.picked_macs() == [b_mac]
+        assert str(clients._rows[b_mac]._pick.label) == _PICK_ON
+        assert clients.border_title == "CLIENTS (2) · 1 picked"
+
+        clients.on_client_widget_selection_toggled(ClientWidget.SelectionToggled(b_mac))
+        assert clients.picked_macs() == []
+        assert clients.border_title == "CLIENTS (2)"
+
+        # A client that leaves the target takes its pick with it.
+        clients.on_client_widget_selection_toggled(ClientWidget.SelectionToggled(a_mac))
+        clients.sync([_client(b_mac)])
+        await pilot.pause()
+        assert clients.picked_macs() == []
+        assert str(clients._rows[b_mac]._pick.label) == _PICK_OFF
+
+        clients.on_client_widget_selection_toggled(ClientWidget.SelectionToggled(b_mac))
+        assert str(clients._rows[b_mac]._pick.label) == _PICK_ON
+        clients.clear_picked()
+        assert clients.picked_macs() == []
+        assert str(clients._rows[b_mac]._pick.label) == _PICK_OFF
+
+
+@pytest.mark.asyncio
+async def test_a_click_on_the_pick_box_posts_the_toggle_to_the_list():
+    app = _DemoApp([_client(_MAC)])
+    async with app.run_test() as pilot:
+        clients = app.query_one("#clients", ClientsList)
+        await pilot.click("Button.cl-pick")
+        await pilot.pause()
+        assert clients.picked_macs() == [_MAC]
+        assert str(clients._rows[_MAC]._pick.label) == _PICK_ON
+
+
+@pytest.mark.asyncio
+async def test_the_pick_box_stays_clickable_while_the_row_deauth_button_is_disabled():
+    app = _DemoApp([_client(_MAC)])
+    async with app.run_test():
+        clients = app.query_one("#clients", ClientsList)
+        row = clients._rows[_MAC]
+
+        clients.set_deauth_enabled(False)
+        assert row._deauth.disabled is True and row._pick.disabled is False
+
+        clients.set_deauth_enabled(True)
+        assert row._deauth.disabled is False
 
 
 # ----- deauth state ---------------------------------------------------------

@@ -7,7 +7,8 @@ counts, so the loop's stop condition fires without building a real 4-way.
 """
 from types import SimpleNamespace
 
-from wifit3.campaigns.deauth import DeauthCampaign
+from wifit3.campaigns.deauth import (DeauthCampaign, DeauthFloodCampaign,
+                                     SelectedClientDeauthCampaign)
 from wifit3.models import AccessPoint, Handshake
 from wifit3.wlan.interface import DeauthResult
 from wifit3.wlan.lease import Lease
@@ -241,3 +242,73 @@ async def test_invalid_pmf_sends_csa_only():
     await camp._loop()
     assert radio.client_calls == [] and radio.bcast_calls == []
     assert camp.csa_sent == 3 and set(radio.events) == {"csa"}
+
+
+# ----- endless variants: a user stop is the only way out ---------------------
+
+async def test_flood_keeps_running_past_a_capture_until_stopped():
+    """A landing handshake is saved by the always-on capture path; the flood keeps firing
+    until the user stops it, and never sends CSA (deauth frames only)."""
+    ap = SimpleNamespace(bssid=_BSSID, handshakes={})
+    radio = _FakeRadio()
+    array = _FakeArray(radio, ap, {"c1": _client()})
+    camp = DeauthFloodCampaign(array, _target())
+    radio.on_client = lambda: ap.handshakes.__setitem__("c1", _pmkid_hs("c1"))
+    radio.on_bcast = lambda: setattr(camp, "stopped", True)
+
+    await camp._loop()
+
+    assert [c[1] for c in radio.client_calls] == ["c1"]      # the capture did not end the pass
+    assert len(radio.bcast_calls) == 1                       # it reached the broadcast anyway
+    assert set(radio.events) == {"client", "bcast"}
+    assert camp.captured is True
+
+
+async def test_selected_deauths_only_the_picked_clients_and_never_broadcasts():
+    ap = SimpleNamespace(bssid=_BSSID, handshakes={})
+    radio = _FakeRadio()
+    array = _FakeArray(radio, ap, {"c1": _client(), "c2": _client()})
+    camp = SelectedClientDeauthCampaign(array, _target(), lambda: ["c2"])
+    radio.on_client = lambda: setattr(camp, "stopped", True)
+
+    await camp._loop()
+
+    assert [c[1] for c in radio.client_calls] == ["c2"]
+    assert radio.bcast_calls == [] and radio.sent == []      # picked clients only: no bcast, no CSA
+
+
+async def test_picks_added_mid_run_join_the_next_pass():
+    picked = {"c1"}
+    ap = SimpleNamespace(bssid=_BSSID, handshakes={})
+    radio = _FakeRadio()
+    array = _FakeArray(radio, ap, {"c1": _client(), "c2": _client()})
+    camp = SelectedClientDeauthCampaign(array, _target(), lambda: sorted(picked))
+
+    def on_client():
+        if len(radio.client_calls) == 1:
+            picked.add("c2")
+        elif len(radio.client_calls) == 3:
+            camp.stopped = True
+
+    radio.on_client = on_client
+    await camp._loop()
+    assert [c[1] for c in radio.client_calls] == ["c1", "c1", "c2"]   # pass 2 read the live pick
+
+
+def test_a_pick_for_another_ap_is_not_deauthed():
+    ap = SimpleNamespace(bssid=_BSSID, handshakes={})
+    array = _FakeArray(_FakeRadio(), ap, {"c1": _client("cc:cc:cc:cc:cc:cc"), "c2": _client()})
+    camp = SelectedClientDeauthCampaign(array, _target(), lambda: ["c1", "c2"])
+    assert camp._target_clients() == ["c2"]
+
+
+def test_endless_variants_are_refused_when_pmf_is_required_or_invalid():
+    """They send deauth frames only, so there is no CSA fallback to fall back on."""
+    assert DeauthFloodCampaign.ineligible_reason(_target(pmf_required=True, pmf_capable=True))
+    assert SelectedClientDeauthCampaign.ineligible_reason(_target(pmf_required=True,
+                                                                   pmf_capable=False))
+    assert DeauthFloodCampaign.ineligible_reason(_target()) is None
+    assert SelectedClientDeauthCampaign.ineligible_reason(_target()) is None
+    assert DeauthFloodCampaign.visible(_target()) is True
+    assert SelectedClientDeauthCampaign.visible(
+        AccessPoint(bssid=_BSSID, pmf_required=False, akm_suites=[8])) is False

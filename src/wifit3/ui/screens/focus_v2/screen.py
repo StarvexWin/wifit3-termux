@@ -38,7 +38,7 @@ from wifit3.campaigns import treelog
 from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.pmkid import PmkidHarvestAttack
 from wifit3.campaigns.wep import WepCampaign
-from wifit3.campaigns.deauth import DeauthCampaign
+from wifit3.campaigns.deauth import DeauthCampaign, DeauthFloodCampaign, SelectedClientDeauthCampaign
 from wifit3.campaigns.decloak import DecloakCampaign, DecloakInput, KnownDecloakCampaign
 from wifit3.campaigns.eviltwin import EvilTwinCampaign, EvilTwinInput
 from wifit3.campaigns.pbc import WpsPbcCampaign
@@ -106,6 +106,7 @@ _PBC_RETRY_COOLDOWN_S = 3.0
 _ATTACK_BUTTONS = [
     ("btn-decloak", "Decloak"), ("btn-known-decloak", "Decloak"),
     ("btn-gen-ivs", "ARP Replay"), ("btn-chop", "ChopChop"), ("btn-deauth", "AutoDeauth"),
+    ("btn-deauth-flood", "Deauth Flood"), ("btn-deauth-selected", "Selected Deauth"),
     ("btn-pmkid", "PMKID"), ("btn-wps-pin", "WPS PIN"), ("btn-eviltwin", "EvilTwin"),
     ("btn-verify", "Verify"), ("btn-pbc", "Stop PBC"),
 ]
@@ -117,6 +118,10 @@ _BUTTON_TIPS = {
     "ChopChop": "Forge a replayable packet",
     "Stop Chop": "Interrupt chopping and return to ARP replay",
     "AutoDeauth": "De-authenticate clients 1-by-1, then de-authenticates broadcast. Loops.",
+    "Deauth Flood": "De-auth clients 1-by-1 + broadcast endlessly, until you stop it",
+    "Stop Flood": "Stop the endless deauth flood",
+    "Selected Deauth": "De-auth only the clients picked in CLIENTS, endlessly",
+    "Stop Selected": "Stop the endless picked-client deauth",
     "PMKID": "Associate to extract PMKID\n(some APs not applicable)",
     "WPS PIN": "PIN attacks: PixieDust, default vendor PINs, then brute-force",
     "EvilTwin": "Punt clients onto a WPA2 twin to capture a crackable handshake",
@@ -281,6 +286,9 @@ class FocusViewV2(Screen):
     .cl-bssid { width: 17; }
     .cl-pwr { width: 5; text-align: right; }
     .cl-pkts { width: 6; text-align: right; }
+    .cl-pick { width: 3; min-width: 3; height: 1; border: none; margin: 0;
+               background: transparent; color: $text; content-align: center middle; }
+    .cl-pick.picked { color: $secondary; text-style: bold; }
     .cl-deauth { width: 3; min-width: 3; height: 1; border: none; margin: 0 0 0 1;
                  background: red; color: white; content-align: center middle; }
     """ % {
@@ -500,6 +508,16 @@ class FocusViewV2(Screen):
             self.app.array.prefer(event.iface)
         self._sync_card()
 
+    def _picked_clients(self) -> list[str]:
+        """The client MACs picked (☐) in the CLIENTS panel."""
+        return self.query_one("#clients", ClientsList).picked_macs()
+
+    def _block_reason(self, cls, ap) -> Optional[str]:
+        """campaign_blocked, plus the pick rule for the Selected Deauth button."""
+        if cls is SelectedClientDeauthCampaign:
+            return fm.selected_deauth_blocked(ap, self._picked_clients(), self.app.array)
+        return fm.campaign_blocked(cls, ap, self.app.array)
+
     def refresh_buttons(self) -> None:
         """Set each attack button straight from its campaign class + the active campaign.
         No ButtonState in between: read the campaign, write the widget."""
@@ -515,7 +533,7 @@ class FocusViewV2(Screen):
             if running:
                 btn.label, btn.variant, btn.disabled, reason = cls.run_label, cls.run_variant, False, ""
             else:
-                reason = fm.campaign_blocked(cls, ap, self.app.array)
+                reason = self._block_reason(cls, ap)
                 btn.label, btn.variant = Content(cls.button_label(ap)), cls.idle_variant
                 btn.disabled = reason is not None
             if probing and not running:
@@ -612,7 +630,9 @@ class FocusViewV2(Screen):
         self.query_one("#card", CardEndpoint).update(dynamic=fm.status_under_card())
         self._sync_card()
         self.query_one("#router", RouterEndpoint).update(**self._router_values())
-        self.query_one("#clients", ClientsList).sync(self._client_list())
+        clients = self.query_one("#clients", ClientsList)
+        clients.clear_picked()
+        clients.sync(self._client_list())
         self.refresh_buttons()
         self._balance_status()
         self._refresh_status_footer()  # dashboard footer (cleared by reconfigure)
@@ -940,6 +960,10 @@ class FocusViewV2(Screen):
             self.run_worker(self._run_deauth_broadcast(), exclusive=True)
         elif bid == "btn-deauth":
             self._toggle_deauth()
+        elif bid == "btn-deauth-flood":
+            self._toggle_deauth_flood()
+        elif bid == "btn-deauth-selected":
+            self._toggle_deauth_selected()
         elif bid == "btn-pmkid":
             self._toggle_pmkid()
         elif bid == "btn-decloak":
@@ -964,6 +988,10 @@ class FocusViewV2(Screen):
 
     def on_client_widget_fingerprint_clicked(self, event: ClientWidget.FingerprintClicked) -> None:
         self.app.push_screen(FingerprintModal(event.mac, event.fingerprint, offset=event.offset))
+
+    def on_client_widget_selection_toggled(self, event: ClientWidget.SelectionToggled) -> None:
+        """A pick changes what Selected Deauth would send: repaint that button right away."""
+        self.refresh_buttons()
 
     def on_router_endpoint_identity_requested(self, event: RouterEndpoint.IdentityRequested) -> None:
         self._log_identity_details_text(event.details)
@@ -1074,7 +1102,7 @@ class FocusViewV2(Screen):
             active = Campaign.active
             if active is not None and active.key == key and cls.stoppable:
                 return True
-            return None if fm.campaign_blocked(cls, ap, self.app.array) is not None else True
+            return None if self._block_reason(cls, ap) is not None else True
         if action == "deauth_all":
             if ap is None:
                 return False
@@ -1097,7 +1125,7 @@ class FocusViewV2(Screen):
             def _disabled(cls) -> bool:
                 if active is not None and active.key == cls.key and cls.stoppable:
                     return False
-                return fm.campaign_blocked(cls, ap, self.app.array) is not None
+                return self._block_reason(cls, ap) is not None
 
             btn_sig = tuple((cls.key, cls.visible(ap), True if probing else _disabled(cls))
                             for cls in fm.BUTTON_CAMPAIGNS)
@@ -1346,6 +1374,58 @@ class FocusViewV2(Screen):
             self._log("[bold green]✓ Deauth provoked a crackable handshake[/bold green]")
         else:
             self._log("[bright_red bold]Deauth stopped[/]")
+
+    def _toggle_deauth_flood(self) -> None:
+        cur = self._controls.current
+        if cur is not None and cur.key == DeauthFloodCampaign.key:
+            self._controls.request_stop()
+        else:
+            self._start_deauth_flood()
+        self.refresh_buttons()
+
+    def _start_deauth_flood(self) -> None:
+        ap, array = self._target_ap, self.app.array
+        if not ap or not array:
+            self._log("[red]✗ No target / interface. Aborting Deauth Flood.[/red]")
+            return
+        self._log(f"[bold]Deauth Flood[/bold] of [bold]{escape(ap.ssid_displayable or ap.bssid)}[/bold]: "
+                  "endless deauth until you stop it")
+        if self._controls.start(DeauthFloodCampaign, array, ap, log=self._log) is None:
+            self._log(treelog.leaf("another campaign owns the radio"))
+
+    def _finish_deauth_flood(self, camp) -> None:
+        self._log_endless_deauth(camp)
+
+    def _toggle_deauth_selected(self) -> None:
+        cur = self._controls.current
+        if cur is not None and cur.key == SelectedClientDeauthCampaign.key:
+            self._controls.request_stop()
+        else:
+            self._start_deauth_selected()
+        self.refresh_buttons()
+
+    def _start_deauth_selected(self) -> None:
+        ap, array = self._target_ap, self.app.array
+        if not ap or not array:
+            self._log("[red]✗ No target / interface. Aborting Selected Deauth.[/red]")
+            return
+        picked = self._picked_clients()
+        if not picked:
+            self._log("[yellow]Pick clients first[/yellow] [dim](the ☐ box on a CLIENTS row)[/dim]")
+            return
+        self._log(f"[bold]Selected Deauth[/bold] of [bold]{escape(ap.ssid_displayable or ap.bssid)}[/bold]: "
+                  f"{len(picked)} picked client(s), endlessly")
+        if self._controls.start(SelectedClientDeauthCampaign, array, ap,
+                                selected_macs=self._picked_clients, log=self._log) is None:
+            self._log(treelog.leaf("another campaign owns the radio"))
+
+    def _finish_deauth_selected(self, camp) -> None:
+        self._log_endless_deauth(camp)
+
+    def _log_endless_deauth(self, camp) -> None:
+        """Reap an endless deauth variant: user-stop only, so log the stop with its tally."""
+        self._log(f"[bright_red bold]{camp.activity_label} stopped[/] [dim](sent {camp.client_sent}, "
+                  f"acked {camp.client_acks})[/dim]")
 
     # ----- EvilTwin ----------------------------------------------------------
 
